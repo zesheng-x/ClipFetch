@@ -89,11 +89,29 @@ export class ShortVideoEngine {
         }
     }
 
+    restoreJobs(savedJobs: DownloadJob[]): void {
+        for (const job of savedJobs) {
+            this.jobs.set(job.id, { ...job })
+            if (job.customTitle) {
+                this.customTitles.add(job.id)
+            }
+        }
+    }
+
     cancelActive(): void {
         this.cancelParse()
         for (const job of this.jobs.values()) {
-            if (isActiveState(job.state) || job.state === 'paused') {
+            if (isActiveState(job.state)) {
                 this.stopJob(job.id, 'cancel')
+            }
+        }
+    }
+
+    pauseForShutdown(): void {
+        this.cancelParse()
+        for (const job of this.jobs.values()) {
+            if (isActiveState(job.state)) {
+                this.stopJob(job.id, 'pause')
             }
         }
     }
@@ -219,6 +237,7 @@ export class ShortVideoEngine {
         const job: DownloadJob = {
             id: jobId,
             title: explicitTitle || (platformHint === 'tiktok' ? 'TikTok 视频' : '抖音视频'),
+            customTitle: Boolean(explicitTitle),
             platform: platformHint,
             guid: request.guid,
             url: target,

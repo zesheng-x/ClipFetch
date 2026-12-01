@@ -34,8 +34,8 @@ export const PLATFORM_CATALOG: PlatformInfo[] = [
         id: 'cctv',
         label: '央视网',
         engine: 'cctv-dl',
-        supportsList: true,
-        hint: '支持栏目 / 专辑 / 单集；可按月份筛选',
+        supportsList: false,
+        hint: '粘贴单集页面链接即可下载，与抖音等站用法相同',
     },
     {
         id: 'bilibili',

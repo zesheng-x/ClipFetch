@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
+import { delimiter, dirname } from 'node:path'
+import { ensureMonthRangeCovers, extractCctvYearMonth } from '../../shared/cctvUrl'
 import { getQualityOption, toCctvQuality, type QualityValue } from '../../shared/quality'
 import { findDownloadedFile, resolveJobOutputDir } from '../utils/outputPath'
 import type {
@@ -10,9 +12,54 @@ import type {
     ParseRequest,
     VideoItem,
 } from '../../shared/types'
-import { resolveCctvDlPath } from '../utils/paths'
+import { resolveCctvDlPath, resolveFfmpegDir } from '../utils/paths'
 import { killProcessTree } from '../utils/processTree'
+import { buildCleanChildEnv } from '../utils/proxy'
 import { getSettings } from '../settingsStore'
+
+/** Windows STATUS_DLL_NOT_FOUND（无符号 / 有符号两种常见表示） */
+const EXIT_DLL_NOT_FOUND = new Set([3221225781, -1073741515])
+
+function describeEngineFailure(code: number, stderr: string, action: '解析' | '下载'): string {
+    const trimmed = stderr.trim()
+    if (trimmed) {
+        return trimmed.replace(/^warning:\s*/i, '')
+    }
+    if (EXIT_DLL_NOT_FOUND.has(code)) {
+        return (
+            `央视网引擎${action}失败：运行库未正确加载。` +
+            '请重新安装本应用，并确认安装目录 resources/vendor/cctv-dl/bin 下 DLL 完整（无需单独安装 VC++）。'
+        )
+    }
+    return `${action}失败（退出码 ${code}）`
+}
+
+function defaultJobMessage(state: DownloadJob['state'], fallback: string): string {
+    switch (state) {
+        case 'queued':
+            return '已加入下载队列'
+        case 'resolving':
+            return '正在解析视频信息…'
+        case 'downloading':
+            return '正在下载…'
+        case 'concatenating':
+            return '正在合并封装…'
+        case 'decrypting':
+            return '正在解密…'
+        case 'paused':
+            return '已暂停，可随时继续'
+        case 'completed':
+            return '下载完成'
+        case 'failed':
+            return '下载失败'
+        case 'cancelled':
+            return '已取消'
+        case 'skipped':
+            return '已跳过'
+        default:
+            return fallback
+    }
+}
 
 type JobListener = (job: DownloadJob) => void
 type StopIntent = 'cancel' | 'pause'
@@ -102,11 +149,26 @@ export class CctvEngine {
         }
     }
 
+    restoreJobs(savedJobs: DownloadJob[]): void {
+        for (const job of savedJobs) {
+            this.jobs.set(job.id, { ...job })
+        }
+    }
+
     cancelActive(): void {
         this.cancelParse()
         for (const job of this.jobs.values()) {
-            if (isActiveState(job.state) || job.state === 'paused') {
+            if (isActiveState(job.state)) {
                 this.stopJob(job.id, 'cancel')
+            }
+        }
+    }
+
+    pauseForShutdown(): void {
+        this.cancelParse()
+        for (const job of this.jobs.values()) {
+            if (isActiveState(job.state)) {
+                this.stopJob(job.id, 'pause')
             }
         }
     }
@@ -184,10 +246,26 @@ export class CctvEngine {
         bind?: { kind: 'parse'; timeoutMs?: number } | { kind: 'job'; jobId: string },
     ): Promise<{ code: number; stderr: string; timedOut: boolean }> {
         const exe = resolveCctvDlPath()
+        // 工作目录固定到引擎目录，确保旁路 DLL / Qt 插件可被加载（免装系统运行库）
+        const binDir = dirname(exe)
+        let ffmpegDir = ''
+        try {
+            ffmpegDir = resolveFfmpegDir()
+        } catch {
+            // ignore
+        }
+        const pathParts = [binDir, ...(ffmpegDir ? [ffmpegDir] : []), process.env.PATH ?? ''].filter(
+            Boolean,
+        )
         return new Promise((resolve, reject) => {
             const child = spawn(exe, args, {
+                cwd: binDir,
                 windowsHide: true,
                 stdio: ['ignore', 'pipe', 'pipe'],
+                env: buildCleanChildEnv({
+                    PATH: pathParts.join(delimiter),
+                    QT_PLUGIN_PATH: binDir,
+                }),
             })
 
             let timedOut = false
@@ -259,8 +337,15 @@ export class CctvEngine {
             this.cancelParse()
         }
         this.parseCancelled = false
-        const fromMonth = request.fromMonth || previousYearMonth()
-        const toMonth = request.toMonth || currentYearMonth()
+        // 单链接模式：优先用 URL 中的月份；无日期时回退近两月
+        const urlMonth = extractCctvYearMonth(request.url)
+        const covered = ensureMonthRangeCovers(
+            request.fromMonth || urlMonth || previousYearMonth(),
+            request.toMonth || urlMonth || currentYearMonth(),
+            urlMonth,
+        )
+        const fromMonth = covered.fromMonth
+        const toMonth = covered.toMonth
         const args = [
             'list',
             request.url,
@@ -270,9 +355,6 @@ export class CctvEngine {
             '--to',
             toMonth,
         ]
-        if (request.includeHighlights) {
-            args.push('--include-highlights')
-        }
 
         const videos: VideoItem[] = []
         const { code, stderr, timedOut } = await this.run(
@@ -303,7 +385,17 @@ export class CctvEngine {
         }
 
         if (code !== 0 && videos.length === 0) {
-            throw new Error(stderr.trim() || `解析失败（退出码 ${code}）`)
+            throw new Error(describeEngineFailure(code, stderr, '解析'))
+        }
+
+        if (videos.length === 0) {
+            const hint = stderr.trim().replace(/^warning:\s*/i, '')
+            if (hint) {
+                throw new Error(hint)
+            }
+            throw new Error(
+                `未解析到节目。当前筛选为 ${fromMonth}-${toMonth}，请扩大月份范围后重试`,
+            )
         }
 
         return { videos, rawCount: videos.length, platform: 'cctv' }
@@ -443,12 +535,22 @@ export class CctvEngine {
                             obj.filepath,
                             obj.output,
                         ].find((value) => typeof value === 'string' && String(value).trim())
+                        const nextState = mapState(obj.state)
+                        const incomingProgress =
+                            typeof obj.progress === 'number' ? obj.progress : job.progress
+                        // 进度只升不降，避免分片切换 / 阶段回跳导致进度条倒退
+                        let progress = Math.max(job.progress, Math.min(100, incomingProgress))
+                        if (nextState === 'completed') {
+                            progress = 100
+                        }
                         const next: DownloadJob = {
                             ...job,
                             title: String(obj.title ?? job.title),
-                            progress: typeof obj.progress === 'number' ? obj.progress : job.progress,
-                            state: mapState(obj.state),
-                            message: obj.message ? String(obj.message) : job.message,
+                            progress,
+                            state: nextState,
+                            message: obj.message
+                                ? String(obj.message)
+                                : defaultJobMessage(nextState, job.message || '正在下载…'),
                             outputPath: pathFromEvent
                                 ? String(pathFromEvent)
                                 : job.outputPath,
@@ -500,7 +602,7 @@ export class CctvEngine {
             const settledState = job.state as DownloadJob['state']
             if (code !== 0 && settledState !== 'completed' && settledState !== 'cancelled') {
                 job.state = 'failed'
-                job.message = stderr.trim() || `下载失败（退出码 ${code}）`
+                job.message = describeEngineFailure(code, stderr, '下载')
                 job.finishedAt = Date.now()
                 this.emit(job)
             } else if (
@@ -516,7 +618,9 @@ export class CctvEngine {
                     job.progress = code === 0 ? 100 : job.progress
                     job.finishedAt = Date.now()
                     if (code !== 0) {
-                        job.message = stderr.trim() || `下载失败（退出码 ${code}）`
+                        job.message = describeEngineFailure(code, stderr, '下载')
+                    } else {
+                        job.message = defaultJobMessage('completed', job.message || '下载完成')
                     }
                 }
                 if (job.state === 'completed') {

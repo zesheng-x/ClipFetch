@@ -1,4 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+    FluentProvider,
+    Link,
+    Spinner,
+    Toast,
+    ToastBody,
+    Toaster,
+    ToastTitle,
+    ToastTrigger,
+    tokens,
+    useToastController,
+    webDarkTheme,
+    webLightTheme,
+} from '@fluentui/react-components'
+import { DismissRegular } from '@fluentui/react-icons'
 import {
     OVERSEAS_PROXY_TIP,
     getPlatformInfo,
@@ -11,9 +26,10 @@ import type {
     AppSettings,
     DownloadJob,
     OutputDirValidation,
+    ThemeMode,
     VideoItem,
 } from '../../shared/types'
-import { AboutModal } from './components/AboutModal'
+import { AboutView } from './components/AboutView'
 import { CommandPanel } from './components/CommandPanel'
 import {
     InvalidPathDialog,
@@ -21,42 +37,54 @@ import {
     type InvalidPathPromptState,
     type RemovePromptState,
 } from './components/ConfirmDialogs'
-import { DownloadQueuePanel } from './components/DownloadQueuePanel'
-import { SpinnerIcon } from './components/Icons'
-import { JobContextMenu, type JobAction, type MenuState } from './components/JobContextMenu'
-import { SettingsModal } from './components/SettingsModal'
+import { DownloadQueuePanel, type JobAction } from './components/DownloadQueuePanel'
+import { NavigationRail, type NavPage } from './components/NavigationRail'
+import { SettingsView } from './components/SettingsView'
 import { TitleBar } from './components/TitleBar'
-import { ToastBanner, type ToastState } from './components/ToastBanner'
 import { VideoListPanel } from './components/VideoListPanel'
-import { currentMonth, isJobActive, monthsAgo } from './utils/format'
+import { isJobActive } from './utils/format'
 
-export default function App() {
-    const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+function useSystemPrefersDark(): boolean {
+    const [prefersDark, setPrefersDark] = useState<boolean>(() =>
+        typeof window !== 'undefined'
+            ? window.matchMedia('(prefers-color-scheme: dark)').matches
+            : false,
+    )
+
+    useEffect(() => {
+        const media = window.matchMedia('(prefers-color-scheme: dark)')
+        const listener = (e: MediaQueryListEvent) => setPrefersDark(e.matches)
+        media.addEventListener('change', listener)
+        return () => media.removeEventListener('change', listener)
+    }, [])
+
+    return prefersDark
+}
+
+interface WorkspaceShellProps {
+    appInfo: AppInfo | null
+    settings: AppSettings | null
+    onSettingsChange: (next: AppSettings) => void
+}
+
+function WorkspaceShell({ appInfo, settings, onSettingsChange }: WorkspaceShellProps) {
+    const toasterId = useId()
+    const { dispatchToast } = useToastController(toasterId)
+
+    const [activePage, setActivePage] = useState<NavPage>('downloads')
     const [url, setUrl] = useState('')
-    const [fromMonth, setFromMonth] = useState(monthsAgo(1))
-    const [toMonth, setToMonth] = useState(currentMonth())
-    const [includeHighlights, setIncludeHighlights] = useState(false)
     const [videos, setVideos] = useState<VideoItem[]>([])
     const [selectedGuids, setSelectedGuids] = useState<Set<string>>(new Set())
-    const [settings, setSettings] = useState<AppSettings | null>(null)
     const [outputDirDraft, setOutputDirDraft] = useState('')
     const [outputDirValidation, setOutputDirValidation] = useState<OutputDirValidation | null>(null)
-    const [threadsDraft, setThreadsDraft] = useState('8')
     const [jobs, setJobs] = useState<DownloadJob[]>([])
     const [detected, setDetected] = useState<PlatformInfo>(getPlatformInfo('unknown'))
     const [parsing, setParsing] = useState(false)
     const [submittingDownload, setSubmittingDownload] = useState(false)
-    const [toast, setToast] = useState<ToastState | null>(null)
-    const [toastLeaving, setToastLeaving] = useState(false)
-    const [settingsOpen, setSettingsOpen] = useState(false)
-    const [focusPathOnSettingsOpen, setFocusPathOnSettingsOpen] = useState(false)
-    const [aboutOpen, setAboutOpen] = useState(false)
+    const [focusPathOnSettings, setFocusPathOnSettings] = useState(false)
     const [invalidPathPrompt, setInvalidPathPrompt] = useState<InvalidPathPromptState | null>(null)
-    const [menu, setMenu] = useState<MenuState | null>(null)
     const [removePrompt, setRemovePrompt] = useState<RemovePromptState | null>(null)
 
-    const toastTimerRef = useRef<number | null>(null)
-    const toastLeaveTimerRef = useRef<number | null>(null)
     const urlInputRef = useRef<HTMLInputElement | null>(null)
     const outputDirInitializedRef = useRef(false)
     const saveTimerRef = useRef<number | null>(null)
@@ -66,8 +94,6 @@ export default function App() {
         new Map<string, { signature: string; changedAt: number }>(),
     )
 
-    const isCctv = detected.id === 'cctv'
-    const showVideoList = isCctv || videos.length > 0
     const activeJobCount = useMemo(
         () => jobs.filter((job) => isJobActive(job.state)).length,
         [jobs],
@@ -78,75 +104,67 @@ export default function App() {
         [jobs],
     )
     const isOutputDirInvalid = outputDirValidation !== null && !outputDirValidation.valid
+    const themeMode: ThemeMode = settings?.theme ?? 'light'
 
-    function clearToastTimers(): void {
-        if (toastTimerRef.current !== null) {
-            window.clearTimeout(toastTimerRef.current)
-            toastTimerRef.current = null
-        }
-        if (toastLeaveTimerRef.current !== null) {
-            window.clearTimeout(toastLeaveTimerRef.current)
-            toastLeaveTimerRef.current = null
-        }
-    }
-
-    function dismissToast(): void {
-        clearToastTimers()
-        setToastLeaving(true)
-        toastLeaveTimerRef.current = window.setTimeout(() => {
-            setToast(null)
-            setToastLeaving(false)
-            toastLeaveTimerRef.current = null
-        }, 160)
-    }
-
-    function pushToast(
+    function notify(
         text: string,
-        kind: 'ok' | 'err' = 'ok',
+        intent: 'success' | 'error' | 'info' | 'warning' = 'success',
         action?: { label: string; run: () => void },
     ): void {
         if (!text) {
-            dismissToast()
             return
         }
-        clearToastTimers()
-        setToastLeaving(false)
-        setToast({
-            key: Date.now(),
-            text,
-            kind,
-            actionLabel: action?.label,
-            onAction: action?.run,
-        })
-        const delay = text === OVERSEAS_PROXY_TIP ? 9000 : kind === 'err' ? 5800 : 3600
-        toastTimerRef.current = window.setTimeout(() => {
-            setToastLeaving(true)
-            toastLeaveTimerRef.current = window.setTimeout(() => {
-                setToast(null)
-                setToastLeaving(false)
-                toastLeaveTimerRef.current = null
-            }, 160)
-        }, delay)
+        const timeout = text === OVERSEAS_PROXY_TIP ? 8500 : intent === 'error' ? 5200 : 3200
+        dispatchToast(
+            <Toast>
+                <ToastTitle
+                    action={
+                        <div className="flex items-center gap-2">
+                            {action ? (
+                                <ToastTrigger>
+                                    <Link onClick={action.run}>{action.label}</Link>
+                                </ToastTrigger>
+                            ) : null}
+                            <ToastTrigger>
+                                <Link aria-label="关闭通知">
+                                    <DismissRegular fontSize={14} />
+                                </Link>
+                            </ToastTrigger>
+                        </div>
+                    }
+                >
+                    {text}
+                </ToastTitle>
+                {text === OVERSEAS_PROXY_TIP ? (
+                    <ToastBody>可在「设置 → 网络代理」中开启本地代理服务</ToastBody>
+                ) : null}
+            </Toast>,
+            { intent, timeout },
+        )
     }
 
     function setError(message: string): void {
-        pushToast(message, 'err')
+        notify(message, 'error')
     }
 
-    function setNotice(message: string, action?: { label: string; run: () => void }): void {
-        pushToast(message, 'ok', action)
+    function setNotice(
+        message: string,
+        action?: { label: string; run: () => void },
+        intent: 'success' | 'info' | 'warning' = 'success',
+    ): void {
+        notify(message, intent, action)
     }
 
-    // 初始化配置、应用信息、任务列表
+    // 同步初始设置与下载任务
     useEffect(() => {
-        void window.videoApi.getAppInfo().then(setAppInfo)
-        void window.videoApi.getSettings().then((loaded) => {
-            setSettings(loaded)
-            setOutputDirDraft(loaded.outputDir)
-            setThreadsDraft(String(loaded.threads))
+        if (settings && !outputDirInitializedRef.current) {
+            setOutputDirDraft(settings.outputDir)
             outputDirInitializedRef.current = true
-            void window.videoApi.validateOutputDir(loaded.outputDir).then(setOutputDirValidation)
-        })
+            void window.videoApi.validateOutputDir(settings.outputDir).then(setOutputDirValidation)
+        }
+    }, [settings])
+
+    useEffect(() => {
         void window.videoApi.listDownloads().then(setJobs)
         return window.videoApi.onDownloadsUpdated(setJobs)
     }, [])
@@ -160,21 +178,25 @@ export default function App() {
         }
         const timer = window.setTimeout(() => {
             void window.videoApi.detectPlatform(trimmed).then(setDetected)
-        }, 140)
+        }, 120)
         return () => window.clearTimeout(timer)
     }, [url])
 
-    // 海外站未开代理：卡住约 25 秒或失败时友好提示并附带一键打开设置
+    // 海外站未开代理：卡住约 25 秒或失败时友好提示并附带一键跳转设置
     useEffect(() => {
         if (!settings || settings.proxyEnabled) {
             return
         }
 
         const promptProxy = (): void => {
-            setNotice(OVERSEAS_PROXY_TIP, {
-                label: '代理设置',
-                run: () => openSettingsModal(false),
-            })
+            setNotice(
+                OVERSEAS_PROXY_TIP,
+                {
+                    label: '前往设置',
+                    run: () => goSettings(false),
+                },
+                'warning',
+            )
         }
 
         const tippedRef = overseasProxyTipRef.current
@@ -224,14 +246,10 @@ export default function App() {
         return () => window.clearInterval(timer)
     }, [jobs, settings])
 
-    // Windows 桌面端快捷键：Esc 关闭栈、Ctrl+, 打开设置、F1 打开关于、空白处 Ctrl+V 快速粘贴链接
+    // Windows 桌面快捷键：Ctrl+, 设置 / F1 关于 / Esc 返回下载页 / Ctrl+V 全局粘贴链接
     useEffect(() => {
         function onKeyDown(event: KeyboardEvent): void {
             if (event.key === 'Escape') {
-                if (menu) {
-                    setMenu(null)
-                    return
-                }
                 if (removePrompt) {
                     setRemovePrompt(null)
                     return
@@ -240,39 +258,28 @@ export default function App() {
                     setInvalidPathPrompt(null)
                     return
                 }
-                if (settingsOpen) {
+                if (activePage === 'settings' || activePage === 'about') {
                     void flushOutputDirSave(outputDirDraft)
-                    setSettingsOpen(false)
-                    setFocusPathOnSettingsOpen(false)
-                    return
-                }
-                if (aboutOpen) {
-                    setAboutOpen(false)
+                    setActivePage('downloads')
                 }
                 return
             }
 
             if ((event.ctrlKey || event.metaKey) && event.key === ',') {
                 event.preventDefault()
-                openSettingsModal(isOutputDirInvalid)
+                goSettings(isOutputDirInvalid)
                 return
             }
 
             if (event.key === 'F1') {
                 event.preventDefault()
-                setAboutOpen(true)
+                setActivePage('about')
                 return
             }
 
-            const hasModalOpen =
-                Boolean(menu) ||
-                Boolean(removePrompt) ||
-                Boolean(invalidPathPrompt) ||
-                settingsOpen ||
-                aboutOpen
-
+            const hasDialog = Boolean(removePrompt) || Boolean(invalidPathPrompt)
             if (
-                !hasModalOpen &&
+                !hasDialog &&
                 (event.ctrlKey || event.metaKey) &&
                 event.key.toLowerCase() === 'v'
             ) {
@@ -289,31 +296,21 @@ export default function App() {
         }
         window.addEventListener('keydown', onKeyDown)
         return () => window.removeEventListener('keydown', onKeyDown)
-    }, [menu, removePrompt, invalidPathPrompt, settingsOpen, aboutOpen, outputDirDraft, isOutputDirInvalid])
-
-    // 点击空白处关闭右键菜单
-    useEffect(() => {
-        if (!menu) {
-            return
-        }
-        function onPointerDown(event: globalThis.MouseEvent): void {
-            const target = event.target as HTMLElement | null
-            if (!target?.closest('[data-job-menu="true"]')) {
-                setMenu(null)
-            }
-        }
-        window.addEventListener('mousedown', onPointerDown)
-        return () => window.removeEventListener('mousedown', onPointerDown)
-    }, [menu])
+    }, [removePrompt, invalidPathPrompt, activePage, outputDirDraft, isOutputDirInvalid])
 
     useEffect(() => {
         return () => {
             if (saveTimerRef.current !== null) {
                 window.clearTimeout(saveTimerRef.current)
             }
-            clearToastTimers()
         }
     }, [])
+
+    function goSettings(focusPath = false): void {
+        setFocusPathOnSettings(focusPath)
+        setActivePage('settings')
+        void window.videoApi.validateOutputDir(outputDirDraft).then(setOutputDirValidation)
+    }
 
     async function validateAndStoreOutputDir(rawDir: string): Promise<OutputDirValidation> {
         const seq = ++validateSeqRef.current
@@ -323,7 +320,7 @@ export default function App() {
         ])
         if (seq === validateSeqRef.current) {
             setOutputDirValidation(result)
-            setSettings(updated)
+            onSettingsChange(updated)
         }
         return result
     }
@@ -383,12 +380,6 @@ export default function App() {
         }
     }
 
-    function openSettingsModal(focusPath = false): void {
-        setFocusPathOnSettingsOpen(focusPath)
-        setSettingsOpen(true)
-        void window.videoApi.validateOutputDir(outputDirDraft).then(setOutputDirValidation)
-    }
-
     async function ensureValidOutputDirBeforeDownload(): Promise<boolean> {
         const check = await flushOutputDirSave(outputDirDraft)
         if (!check.valid) {
@@ -406,11 +397,16 @@ export default function App() {
             const text = await window.videoApi.readClipboardText()
             const trimmed = text.trim()
             if (!trimmed) {
-                setNotice('剪贴板中没有文本内容')
+                setNotice('剪贴板中没有文本内容', undefined, 'info')
                 return
             }
             setUrl(trimmed)
-            urlInputRef.current?.focus()
+            if (activePage === 'settings' || activePage === 'about') {
+                setActivePage('downloads')
+            }
+            window.setTimeout(() => {
+                urlInputRef.current?.focus()
+            }, 20)
         } catch {
             setError('读取剪贴板失败')
         }
@@ -430,30 +426,27 @@ export default function App() {
             return
         }
         setParsing(true)
-        setNotice('正在解析列表，剧集较多或网络较慢时请稍候…')
+        setNotice('正在解析剧集列表，条目较多时请稍候…', undefined, 'info')
         try {
-            const cctvMode = platformNow.id === 'cctv'
             const result = await window.videoApi.listVideos({
                 url: trimmed,
-                fromMonth: cctvMode ? fromMonth : undefined,
-                toMonth: cctvMode ? toMonth : undefined,
-                includeHighlights: cctvMode ? includeHighlights : undefined,
             })
             setVideos(result.videos)
             setSelectedGuids(new Set())
             setDetected(getPlatformInfo(result.platform))
             if (result.videos.length === 0) {
-                setNotice('未解析到可下载视频，请检查链接或筛选条件')
+                setNotice('未解析到可下载视频，请检查链接', undefined, 'warning')
             } else {
+                setActivePage('episodes')
                 setNotice(
-                    `已识别为 ${getPlatformInfo(result.platform).label}，共解析出 ${result.videos.length} 项`,
+                    `已识别为 ${getPlatformInfo(result.platform).label}，共解析出 ${result.videos.length} 集`,
                 )
             }
         } catch (err) {
             setVideos([])
             const message = err instanceof Error ? err.message : String(err)
             if (message.includes('已取消')) {
-                setNotice('已取消列表解析')
+                setNotice('已取消列表解析', undefined, 'info')
             } else {
                 setError(message)
             }
@@ -469,7 +462,7 @@ export default function App() {
         if (hasActiveJobs) {
             await window.videoApi.cancelDownload()
         }
-        setNotice('已发送取消指令')
+        setNotice('已发送取消指令', undefined, 'info')
     }
 
     async function enqueueVideoItem(item: VideoItem, quality: QualityValue): Promise<void> {
@@ -501,7 +494,10 @@ export default function App() {
         setSubmittingDownload(true)
         try {
             await enqueueVideoItem(item, settings.quality)
-            setNotice(`已加入下载队列：${item.title}`)
+            setNotice(`已加入下载队列：${item.title}`, {
+                label: '查看队列',
+                run: () => setActivePage('downloads'),
+            })
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
         } finally {
@@ -515,7 +511,7 @@ export default function App() {
         }
         const targets = videos.filter((item) => selectedGuids.has(item.guid))
         if (targets.length === 0) {
-            setError('请先在列表中勾选要下载的视频')
+            setError('请先勾选要下载的剧集')
             return
         }
         if (!(await ensureValidOutputDirBeforeDownload())) {
@@ -526,6 +522,7 @@ export default function App() {
             for (const item of targets) {
                 await enqueueVideoItem(item, settings.quality)
             }
+            setActivePage('downloads')
             setNotice(`已加入 ${targets.length} 个下载任务`)
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
@@ -560,6 +557,7 @@ export default function App() {
                 quality: settings.quality,
                 platform: platformNow.id,
             })
+            setActivePage('downloads')
             setNotice('已加入下载队列，可继续粘贴新链接')
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
@@ -602,15 +600,25 @@ export default function App() {
 
     async function updateQuality(quality: QualityValue): Promise<void> {
         const next = await window.videoApi.updateSettings({ quality })
-        setSettings(next)
+        onSettingsChange(next)
     }
 
-    async function commitThreads(raw: string): Promise<void> {
-        const parsed = Number.parseInt(raw, 10)
-        const clamped = Number.isFinite(parsed) ? Math.min(32, Math.max(1, parsed)) : 8
-        setThreadsDraft(String(clamped))
+    async function commitThreads(val: number): Promise<void> {
+        const clamped = Math.min(32, Math.max(1, Math.round(val)))
         const next = await window.videoApi.updateSettings({ threads: clamped })
-        setSettings(next)
+        onSettingsChange(next)
+    }
+
+    async function updateTheme(theme: ThemeMode): Promise<void> {
+        const next = await window.videoApi.updateSettings({ theme })
+        onSettingsChange(next)
+    }
+
+    function handleCycleTheme(): void {
+        const order: ThemeMode[] = ['light', 'dark', 'system']
+        const idx = order.indexOf(themeMode)
+        const nextTheme = order[(idx + 1) % order.length]
+        void updateTheme(nextTheme)
     }
 
     async function handleClearFinishedJobs(): Promise<void> {
@@ -620,14 +628,7 @@ export default function App() {
         }
     }
 
-    function openJobMenu(event: ReactMouseEvent, job: DownloadJob): void {
-        event.preventDefault()
-        event.stopPropagation()
-        setMenu({ x: event.clientX, y: event.clientY, job })
-    }
-
     function requestRemoveJob(job: DownloadJob, mode: 'remove' | 'deleteFile' = 'remove'): void {
-        setMenu(null)
         if (mode === 'deleteFile') {
             setRemovePrompt({ job, deleteLocalFile: true, mode: 'deleteFile' })
             return
@@ -650,14 +651,17 @@ export default function App() {
         setRemovePrompt(null)
         try {
             await window.videoApi.removeJob(job.id, deleteLocalFile)
-            setNotice(deleteLocalFile ? '已移除任务并将本地文件移入回收站' : '已从列表移除')
+            setNotice(
+                deleteLocalFile ? '已移除任务并将本地文件移入回收站' : '已从列表移除',
+                undefined,
+                'info',
+            )
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err))
         }
     }
 
     async function runJobAction(action: JobAction, job: DownloadJob): Promise<void> {
-        setMenu(null)
         try {
             if (action === 'remove') {
                 requestRemoveJob(job, 'remove')
@@ -669,12 +673,12 @@ export default function App() {
             }
             if (action === 'pause') {
                 await window.videoApi.pauseDownload(job.id)
-                setNotice('已暂停下载')
+                setNotice('已暂停下载', undefined, 'info')
                 return
             }
             if (action === 'resume') {
                 await window.videoApi.resumeDownload(job.id)
-                setNotice('已继续下载')
+                setNotice('已恢复下载')
                 return
             }
             if (action === 'retry') {
@@ -710,140 +714,187 @@ export default function App() {
 
     if (!settings) {
         return (
-            <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[var(--ink-secondary)]">
-                <SpinnerIcon className="h-4 w-4 animate-spin text-[var(--accent)]" />
-                <span>正在启动…</span>
+            <div className="flex h-full w-full items-center justify-center">
+                <Spinner size="medium" label="正在启动泽晟视频下载器…" />
             </div>
         )
     }
 
     return (
-        <div className="flex h-full w-full flex-col">
+        <div className="flex h-full w-full flex-col overflow-hidden">
+            <Toaster toasterId={toasterId} position="bottom-end" limit={3} />
+
             <TitleBar
                 appInfo={appInfo}
                 activeJobCount={activeJobCount}
+                themeMode={themeMode}
                 isOutputDirInvalid={isOutputDirInvalid}
                 invalidReason={outputDirValidation?.reason}
-                onOpenSettings={() => openSettingsModal(isOutputDirInvalid)}
-                onOpenAbout={() => setAboutOpen(true)}
+                onCycleTheme={handleCycleTheme}
+                onGoSettings={() => goSettings(true)}
             />
 
-            <ToastBanner toast={toast} leaving={toastLeaving} onDismiss={dismissToast} />
-
-            <main className="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-3 p-3.5">
-                <CommandPanel
-                    urlInputRef={urlInputRef}
-                    url={url}
-                    onUrlChange={setUrl}
-                    detected={detected}
-                    settings={settings}
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+                <NavigationRail
+                    activePage={activePage}
+                    onSelectPage={(page) => {
+                        if (activePage === 'settings' && page !== 'settings') {
+                            void flushOutputDirSave(outputDirDraft)
+                        }
+                        setActivePage(page)
+                    }}
+                    activeJobCount={activeJobCount}
+                    episodeCount={videos.length}
                     isOutputDirInvalid={isOutputDirInvalid}
-                    fromMonth={fromMonth}
-                    toMonth={toMonth}
-                    includeHighlights={includeHighlights}
-                    onFromMonthChange={setFromMonth}
-                    onToMonthChange={setToMonth}
-                    onIncludeHighlightsChange={setIncludeHighlights}
-                    threadsDraft={threadsDraft}
-                    onThreadsDraftChange={setThreadsDraft}
-                    onCommitThreads={(val) => void commitThreads(val)}
-                    onQualityChange={(q) => void updateQuality(q)}
-                    parsing={parsing}
-                    submittingDownload={submittingDownload}
-                    onPaste={() => void handlePasteClipboard()}
-                    onParse={() => void handleParse()}
-                    onDownloadDirect={() => void handleDownloadPageDirect()}
-                    onOpenOutputDir={() => void handleOpenOutputDir()}
-                    onOpenSettings={openSettingsModal}
                 />
 
-                <div
-                    className={`grid min-h-0 flex-1 grid-cols-1 gap-2.5 ${
-                        showVideoList ? 'lg:grid-cols-2' : ''
-                    }`}
+                {/* Windows 11 标准左上圆角内嵌工作区容器 */}
+                <main
+                    className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[10px]"
+                    style={{
+                        backgroundColor: tokens.colorNeutralBackground2,
+                        borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+                        borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
+                    }}
                 >
-                    {showVideoList ? (
-                        <VideoListPanel
-                            videos={videos}
-                            selectedGuids={selectedGuids}
-                            submittingDownload={submittingDownload}
-                            onSelectGuids={setSelectedGuids}
-                            onRemoveItem={removeVideoItem}
-                            onRemoveSelected={removeSelectedVideos}
-                            onClearList={clearVideoList}
-                            onDownloadSelected={() => void handleDownloadSelected()}
-                            onDownloadSingle={(item) => void handleDownloadSingleItem(item)}
+                    {activePage === 'downloads' || activePage === 'episodes' ? (
+                        <div className="flex h-full min-h-0 flex-col gap-3 p-4">
+                            <CommandPanel
+                                mode={activePage === 'episodes' ? 'episodes' : 'downloads'}
+                                urlInputRef={urlInputRef}
+                                url={url}
+                                onUrlChange={setUrl}
+                                detected={detected}
+                                settings={settings}
+                                isOutputDirInvalid={isOutputDirInvalid}
+                                onCommitThreads={(val) => void commitThreads(val)}
+                                onQualityChange={(q) => void updateQuality(q)}
+                                parsing={parsing}
+                                submittingDownload={submittingDownload}
+                                onPaste={() => void handlePasteClipboard()}
+                                onParse={() => void handleParse()}
+                                onDownloadDirect={() => void handleDownloadPageDirect()}
+                                onOpenOutputDir={() => void handleOpenOutputDir()}
+                                onOpenSettings={goSettings}
+                            />
+
+                            {activePage === 'downloads' ? (
+                                <DownloadQueuePanel
+                                    jobs={jobs}
+                                    parsing={parsing}
+                                    hasActiveJobs={hasActiveJobs}
+                                    hasFinishedJobs={hasFinishedJobs}
+                                    onClearFinished={() => void handleClearFinishedJobs()}
+                                    onCancelCurrent={() => void handleCancelCurrent()}
+                                    onJobAction={(action, job) => void runJobAction(action, job)}
+                                />
+                            ) : (
+                                <VideoListPanel
+                                    videos={videos}
+                                    selectedGuids={selectedGuids}
+                                    submittingDownload={submittingDownload}
+                                    onSelectGuids={setSelectedGuids}
+                                    onRemoveItem={removeVideoItem}
+                                    onRemoveSelected={removeSelectedVideos}
+                                    onClearList={clearVideoList}
+                                    onDownloadSelected={() => void handleDownloadSelected()}
+                                    onDownloadSingle={(item) => void handleDownloadSingleItem(item)}
+                                />
+                            )}
+                        </div>
+                    ) : activePage === 'settings' ? (
+                        <SettingsView
+                            settings={settings}
+                            outputDirDraft={outputDirDraft}
+                            defaultOutputDir={appInfo?.defaultOutputDir || ''}
+                            validation={outputDirValidation}
+                            autoFocusPath={focusPathOnSettings}
+                            onClearAutoFocus={() => setFocusPathOnSettings(false)}
+                            onOutputDirChange={handleOutputDirChange}
+                            onOutputDirBlur={() => void flushOutputDirSave(outputDirDraft)}
+                            onBrowseOutputDir={() => void handleBrowseOutputDir()}
+                            onOpenOutputDir={() => void handleOpenOutputDir()}
+                            onQualityChange={(q) => void updateQuality(q)}
+                            onThreadsChange={(t) => void commitThreads(t)}
+                            onToggleOrganize={(checked) => {
+                                void window.videoApi
+                                    .updateSettings({ organizeByPlatform: checked })
+                                    .then(onSettingsChange)
+                            }}
+                            onToggleRemuxMp4={(checked) => {
+                                void window.videoApi
+                                    .updateSettings({ remuxMp4: checked })
+                                    .then(onSettingsChange)
+                            }}
+                            onProxyChange={(patch) => {
+                                void window.videoApi.updateSettings(patch).then(onSettingsChange)
+                            }}
+                            onThemeChange={(theme) => void updateTheme(theme)}
                         />
-                    ) : null}
-
-                    <DownloadQueuePanel
-                        jobs={jobs}
-                        parsing={parsing}
-                        hasActiveJobs={hasActiveJobs}
-                        hasFinishedJobs={hasFinishedJobs}
-                        onClearFinished={() => void handleClearFinishedJobs()}
-                        onCancelCurrent={() => void handleCancelCurrent()}
-                        onJobAction={(action, job) => void runJobAction(action, job)}
-                        onOpenJobMenu={openJobMenu}
-                    />
-                </div>
-            </main>
-
-            <SettingsModal
-                open={settingsOpen}
-                settings={settings}
-                outputDirDraft={outputDirDraft}
-                defaultOutputDir={appInfo?.defaultOutputDir || ''}
-                validation={outputDirValidation}
-                autoFocusPath={focusPathOnSettingsOpen}
-                onOutputDirChange={handleOutputDirChange}
-                onOutputDirBlur={() => void flushOutputDirSave(outputDirDraft)}
-                onBrowseOutputDir={() => void handleBrowseOutputDir()}
-                onOpenOutputDir={() => void handleOpenOutputDir()}
-                onToggleOrganize={(checked) => {
-                    void window.videoApi
-                        .updateSettings({ organizeByPlatform: checked })
-                        .then(setSettings)
-                }}
-                onToggleRemuxMp4={(checked) => {
-                    void window.videoApi.updateSettings({ remuxMp4: checked }).then(setSettings)
-                }}
-                onProxyChange={(patch) => {
-                    void window.videoApi.updateSettings(patch).then(setSettings)
-                }}
-                onClose={() => {
-                    setSettingsOpen(false)
-                    setFocusPathOnSettingsOpen(false)
-                }}
-            />
-
-            <AboutModal open={aboutOpen} appInfo={appInfo} onClose={() => setAboutOpen(false)} />
+                    ) : (
+                        <AboutView appInfo={appInfo} />
+                    )}
+                </main>
+            </div>
 
             <InvalidPathDialog
                 prompt={invalidPathPrompt}
                 onCancel={() => setInvalidPathPrompt(null)}
                 onConfirmGoSettings={() => {
                     setInvalidPathPrompt(null)
-                    openSettingsModal(true)
+                    goSettings(true)
                 }}
-            />
-
-            <JobContextMenu
-                menu={menu}
-                onAction={(action, job) => void runJobAction(action, job)}
-                onClose={() => setMenu(null)}
             />
 
             <RemoveJobDialog
                 prompt={removePrompt}
                 onToggleDeleteFile={(checked) => {
-                    if (removePrompt) {
-                        setRemovePrompt({ ...removePrompt, deleteLocalFile: checked })
-                    }
+                    setRemovePrompt((prev) =>
+                        prev ? { ...prev, deleteLocalFile: checked } : null,
+                    )
                 }}
                 onCancel={() => setRemovePrompt(null)}
-                onConfirm={(job, deleteLocalFile) => void confirmRemoveJob(job, deleteLocalFile)}
+                onConfirm={(job, deleteLocal) => void confirmRemoveJob(job, deleteLocal)}
             />
         </div>
+    )
+}
+
+export default function App() {
+    const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
+    const [settings, setSettings] = useState<AppSettings | null>(null)
+    const systemPrefersDark = useSystemPrefersDark()
+
+    useEffect(() => {
+        void window.videoApi.getAppInfo().then(setAppInfo)
+        void window.videoApi.getSettings().then(setSettings)
+    }, [])
+
+    const isDark = useMemo(() => {
+        const mode = settings?.theme ?? 'light'
+        if (mode === 'dark') {
+            return true
+        }
+        if (mode === 'light') {
+            return false
+        }
+        return systemPrefersDark
+    }, [settings?.theme, systemPrefersDark])
+
+    return (
+        <FluentProvider
+            theme={isDark ? webDarkTheme : webLightTheme}
+            style={{
+                height: '100%',
+                width: '100%',
+                backgroundColor: 'transparent',
+            }}
+        >
+            <WorkspaceShell
+                appInfo={appInfo}
+                settings={settings}
+                onSettingsChange={setSettings}
+            />
+        </FluentProvider>
     )
 }

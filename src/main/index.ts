@@ -6,6 +6,7 @@ import {
     ipcMain,
     Menu,
     nativeImage,
+    nativeTheme,
     session,
     shell,
 } from 'electron'
@@ -35,6 +36,8 @@ if (process.platform === 'win32') {
     app.setAppUserModelId(APP_ID)
 }
 
+let appliedProxyKey: string | null = null
+
 function bootstrapDesktopRuntime(): void {
     configureRuntime({
         mode: 'desktop',
@@ -45,13 +48,17 @@ function bootstrapDesktopRuntime(): void {
         electronFetch: async (input, init) => {
             const ses = session.fromPartition(PROXY_PARTITION)
             const proxy = resolveProxyUrl()
-            if (proxy) {
-                await ses.setProxy({
-                    proxyRules: normalizeProxyUrl(proxy),
-                    proxyBypassRules: '<local>',
-                })
-            } else {
-                await ses.setProxy({ mode: 'direct' })
+            const targetKey = proxy ? normalizeProxyUrl(proxy) : '__direct__'
+            if (appliedProxyKey !== targetKey) {
+                if (proxy) {
+                    await ses.setProxy({
+                        proxyRules: targetKey,
+                        proxyBypassRules: '<local>',
+                    })
+                } else {
+                    await ses.setProxy({ mode: 'direct' })
+                }
+                appliedProxyKey = targetKey
             }
             return ses.fetch(input, init)
         },
@@ -134,21 +141,55 @@ async function removeLocalFileSafely(targetPath: string): Promise<void> {
     }
 }
 
+function resolveEffectiveDark(themeMode = getSettings().theme): boolean {
+    if (themeMode === 'dark') {
+        return true
+    }
+    if (themeMode === 'light') {
+        return false
+    }
+    return nativeTheme.shouldUseDarkColors
+}
+
+function applyWindowTheme(themeMode = getSettings().theme): void {
+    nativeTheme.themeSource = themeMode === 'dark' || themeMode === 'light' ? themeMode : 'system'
+    if (!mainWindow || mainWindow.isDestroyed()) {
+        return
+    }
+    const isDark = resolveEffectiveDark(themeMode)
+    mainWindow.setBackgroundColor(isDark ? '#1c1c1c' : '#f3f3f3')
+    try {
+        mainWindow.setTitleBarOverlay({
+            color: '#00000000',
+            symbolColor: isDark ? '#f5f5f5' : '#1f1f1f',
+            height: TITLEBAR_HEIGHT,
+        })
+    } catch {
+        // Ignore on platforms without titleBarOverlay
+    }
+}
+
 function createWindow(): void {
     const icon = resolveAppIconPath()
+    const initialTheme = getSettings().theme
+    nativeTheme.themeSource =
+        initialTheme === 'dark' || initialTheme === 'light' ? initialTheme : 'system'
+    const isDark = resolveEffectiveDark(initialTheme)
+
     mainWindow = new BrowserWindow({
-        width: 1120,
-        height: 740,
-        minWidth: 860,
-        minHeight: 580,
+        width: 1160,
+        height: 760,
+        minWidth: 900,
+        minHeight: 600,
         title: '泽晟视频下载器',
-        backgroundColor: '#f1f5f9',
+        backgroundColor: isDark ? '#1c1c1c' : '#f3f3f3',
+        backgroundMaterial: 'mica',
         show: false,
         autoHideMenuBar: true,
         titleBarStyle: 'hidden',
         titleBarOverlay: {
-            color: '#f4f6f9',
-            symbolColor: '#1e293b',
+            color: '#00000000',
+            symbolColor: isDark ? '#f5f5f5' : '#1f1f1f',
             height: TITLEBAR_HEIGHT,
         },
         ...(icon ? { icon } : {}),
@@ -222,7 +263,11 @@ function registerIpc(): void {
     ipcMain.handle('settings:get', () => getSettings())
 
     ipcMain.handle('settings:update', (_event, patch: Partial<AppSettings>) => {
-        return updateSettings(patch)
+        const updated = updateSettings(patch)
+        if (patch.theme !== undefined) {
+            applyWindowTheme(updated.theme)
+        }
+        return updated
     })
 
     ipcMain.handle('settings:validateOutputDir', (_event, dir: string) => {
@@ -434,10 +479,16 @@ if (!gotSingleInstanceLock) {
 
     app.whenReady().then(() => {
         bootstrapDesktopRuntime()
+        downloadManager.initialize()
         Menu.setApplicationMenu(null)
         registerIpc()
         // 启动时回写下载目录，供卸载程序识别
         getSettings()
+        nativeTheme.on('updated', () => {
+            if (getSettings().theme === 'system') {
+                applyWindowTheme('system')
+            }
+        })
         downloadManager.onJobs(() => broadcastJobUpdate())
         createWindow()
 
@@ -448,8 +499,12 @@ if (!gotSingleInstanceLock) {
         })
     })
 
+    app.on('before-quit', () => {
+        downloadManager.shutdown()
+    })
+
     app.on('window-all-closed', () => {
-        downloadManager.cancelActive()
+        downloadManager.shutdown()
         if (process.platform !== 'darwin') {
             app.quit()
         }

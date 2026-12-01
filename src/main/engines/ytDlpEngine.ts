@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
+import { delimiter } from 'node:path'
 import {
     formatHeightLabel,
     getQualityOption,
@@ -22,7 +23,7 @@ import type {
 } from '../../shared/types'
 import { resolveFfmpegDir, resolveYtDlpPath } from '../utils/paths'
 import { killProcessTree } from '../utils/processTree'
-import { withYtDlpProxyArgs } from '../utils/proxy'
+import { buildCleanChildEnv, resolveProxyUrl, withYtDlpProxyArgs } from '../utils/proxy'
 import { getSettings } from '../settingsStore'
 
 type JobListener = (job: DownloadJob) => void
@@ -105,11 +106,29 @@ export class YtDlpEngine {
         return Array.from(this.jobs.values()).sort((a, b) => b.startedAt - a.startedAt)
     }
 
+    restoreJobs(savedJobs: DownloadJob[]): void {
+        for (const job of savedJobs) {
+            this.jobs.set(job.id, { ...job })
+            if (job.customTitle) {
+                this.customTitles.add(job.id)
+            }
+        }
+    }
+
     cancelActive(): void {
         this.cancelParse()
         for (const job of this.jobs.values()) {
-            if (isActiveState(job.state) || job.state === 'paused') {
+            if (isActiveState(job.state)) {
                 this.stopJob(job.id, 'cancel')
+            }
+        }
+    }
+
+    pauseForShutdown(): void {
+        this.cancelParse()
+        for (const job of this.jobs.values()) {
+            if (isActiveState(job.state)) {
+                this.stopJob(job.id, 'pause')
             }
         }
     }
@@ -196,15 +215,29 @@ export class YtDlpEngine {
         onLine?: (line: string) => void,
     ): { child: ChildProcess; done: Promise<{ code: number; stdout: string; stderr: string }> } {
         const exe = resolveYtDlpPath()
-        const fullArgs = ['--encoding', 'utf-8', ...args]
+        let ffmpegDir = ''
+        try {
+            ffmpegDir = resolveFfmpegDir()
+        } catch {
+            // ignore
+        }
+        const pathParts = [...(ffmpegDir ? [ffmpegDir] : []), process.env.PATH ?? ''].filter(
+            Boolean,
+        )
+        // 直接复用宿主可执行文件作为内置 Node JS 运行时，任意裸机无需预装 Node / Deno 即可通过 YouTube 等签名校验
+        const fullArgs = ['--encoding', 'utf-8', '--js-runtimes', `node:${process.execPath}`, ...args]
         const child = spawn(exe, fullArgs, {
             windowsHide: true,
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: {
-                ...process.env,
-                PYTHONIOENCODING: 'utf-8',
-                PYTHONUTF8: '1',
-            },
+            env: buildCleanChildEnv(
+                {
+                    PATH: pathParts.join(delimiter),
+                    ELECTRON_RUN_AS_NODE: '1',
+                    PYTHONIOENCODING: 'utf-8',
+                    PYTHONUTF8: '1',
+                },
+                resolveProxyUrl(),
+            ),
         })
 
         const done = new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
@@ -335,6 +368,7 @@ export class YtDlpEngine {
         const job: DownloadJob = {
             id: jobId,
             title,
+            customTitle: Boolean(explicitTitle),
             platform,
             guid: request.guid,
             url: targetUrl,

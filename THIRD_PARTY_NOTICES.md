@@ -26,10 +26,10 @@
 
 本应用仅分发 `ffmpeg.exe` / `ffprobe.exe`，未修改其二进制内容。
 
-## Electron / Chromium / Node.js
+## Electron / Chromium / Node.js / Fluent UI
 
-- 许可：分别遵循 Electron、Chromium、Node.js 及其依赖的开源许可
-- 用途：桌面应用运行时
+- 界面组件库：`@fluentui/react-components`（Microsoft Fluent UI 2，MIT 许可）
+- 桌面运行时：分别遵循 Electron、Chromium、Node.js 及其依赖的开源许可
 
 ## 抖音 / TikTok / 快手免登录解析说明
 

@@ -1,9 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DEFAULT_QUALITY, isQualityValue, type QualityValue } from '../shared/quality'
-import type { AppSettings } from '../shared/types'
+import type { AppSettings, ThemeMode } from '../shared/types'
 import { getRuntime } from './runtime'
 import { resolveDefaultOutputDir } from './utils/paths'
+
+function isThemeMode(value: unknown): value is ThemeMode {
+    return value === 'system' || value === 'light' || value === 'dark'
+}
 
 function normalizeProxyUrl(raw: string): string {
     const trimmed = raw.trim()
@@ -25,6 +29,7 @@ interface StoreData {
     organizeByPlatform: boolean
     proxyEnabled: boolean
     proxyUrl: string
+    theme: ThemeMode
 }
 
 const DEFAULT_PROXY_URL = 'http://127.0.0.1:7897'
@@ -43,6 +48,7 @@ function readStore(): StoreData {
         organizeByPlatform: false,
         proxyEnabled: false,
         proxyUrl: DEFAULT_PROXY_URL,
+        theme: 'light',
     }
     const file = storePath()
     if (!existsSync(file)) {
@@ -69,6 +75,7 @@ function readStore(): StoreData {
                 typeof parsed.proxyUrl === 'string' && parsed.proxyUrl.trim()
                     ? normalizeProxyUrl(parsed.proxyUrl)
                     : defaults.proxyUrl,
+            theme: isThemeMode(parsed.theme) ? parsed.theme : defaults.theme,
         }
     } catch {
         return defaults
@@ -105,6 +112,7 @@ export function getSettings(): AppSettings {
         organizeByPlatform: data.organizeByPlatform,
         proxyEnabled: data.proxyEnabled,
         proxyUrl: data.proxyUrl || DEFAULT_PROXY_URL,
+        theme: data.theme,
     }
 }
 
@@ -126,6 +134,7 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
             patch.proxyUrl !== undefined
                 ? normalizeProxyUrl(patch.proxyUrl) || DEFAULT_PROXY_URL
                 : current.proxyUrl,
+        theme: isThemeMode(patch.theme) ? patch.theme : current.theme,
     }
     writeStore(next)
     return getSettings()

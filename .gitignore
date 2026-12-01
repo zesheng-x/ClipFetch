@@ -15,6 +15,7 @@ out/
 dist/
 release/
 release-new/
+release-build-*/
 *.blockmap
 
 # ==========================================
@@ -63,6 +64,7 @@ $RECYCLE.BIN/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+!.vscode/settings.json
 *.suo
 *.ntvs*
 *.njsproj

@@ -24,6 +24,8 @@ export interface ListResult {
     platform: PlatformId
 }
 
+export type ThemeMode = 'system' | 'light' | 'dark'
+
 export interface AppSettings {
     outputDir: string
     quality: QualityValue
@@ -35,6 +37,8 @@ export interface AppSettings {
     proxyEnabled: boolean
     /** 代理地址，如 http://127.0.0.1:7897 */
     proxyUrl: string
+    /** 外观主题：跟随系统 / 浅色 / 深色 */
+    theme?: ThemeMode
 }
 
 export interface OutputDirValidation {
@@ -72,6 +76,8 @@ export interface DownloadJob {
     quality: QualityValue
     /** 实际下载清晰度文案，如「约 1080p」；优先于 quality 选项名展示 */
     qualityLabel?: string
+    /** 任务创建时是否由用户/列表显式指定标题 */
+    customTitle?: boolean
     /** 任务创建时锁定的保存目录，不受后续设置变更影响 */
     outputDir?: string
     /** 完成后的本地文件绝对路径（以实际落盘位置为准） */

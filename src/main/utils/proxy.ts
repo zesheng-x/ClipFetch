@@ -25,13 +25,44 @@ export function resolveProxyUrl(): string | undefined {
     return url || undefined
 }
 
-/** 为 yt-dlp 追加 --proxy */
+/**
+ * 为 yt-dlp 追加 --proxy：
+ * - 开启代理时显式传入代理地址；
+ * - 未开启代理时显式传空串（`--proxy ""`），强制直连并屏蔽用户电脑可能残留的失效系统环境变量（HTTP_PROXY 等）。
+ */
 export function withYtDlpProxyArgs(args: string[]): string[] {
     const proxy = resolveProxyUrl()
-    if (!proxy) {
-        return args
+    return [...args, '--proxy', proxy ?? '']
+}
+
+/** 构造干净的子进程环境变量，防止外部残留 HTTP_PROXY / HTTPS_PROXY 劫持直连请求 */
+export function buildCleanChildEnv(
+    extra: Record<string, string | undefined> = {},
+    proxyUrl?: string,
+): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    for (const key of [
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+    ]) {
+        delete env[key]
     }
-    return [...args, '--proxy', proxy]
+    if (proxyUrl) {
+        env.HTTP_PROXY = proxyUrl
+        env.HTTPS_PROXY = proxyUrl
+        env.ALL_PROXY = proxyUrl
+    } else {
+        env.NO_PROXY = '*'
+        env.no_proxy = '*'
+    }
+    return {
+        ...env,
+        ...extra,
+    }
 }
 
 export interface ProxiedFetchInit extends RequestInit {

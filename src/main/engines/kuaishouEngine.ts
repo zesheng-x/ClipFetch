@@ -340,11 +340,29 @@ export class KuaishouEngine {
         }
     }
 
+    restoreJobs(savedJobs: DownloadJob[]): void {
+        for (const job of savedJobs) {
+            this.jobs.set(job.id, { ...job })
+            if (job.customTitle) {
+                this.customTitles.add(job.id)
+            }
+        }
+    }
+
     cancelActive(): void {
         this.cancelParse()
         for (const job of this.jobs.values()) {
-            if (isActiveState(job.state) || job.state === 'paused') {
+            if (isActiveState(job.state)) {
                 this.stopJob(job.id, 'cancel')
+            }
+        }
+    }
+
+    pauseForShutdown(): void {
+        this.cancelParse()
+        for (const job of this.jobs.values()) {
+            if (isActiveState(job.state)) {
+                this.stopJob(job.id, 'pause')
             }
         }
     }
@@ -470,6 +488,7 @@ export class KuaishouEngine {
         const job: DownloadJob = {
             id: jobId,
             title: explicitTitle || '快手视频',
+            customTitle: Boolean(explicitTitle),
             platform: 'kuaishou',
             guid: request.guid,
             url: targetUrl,

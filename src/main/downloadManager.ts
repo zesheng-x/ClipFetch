@@ -3,6 +3,7 @@ import { detectPlatform, getPlatformInfo, supportedPlatformsText, type PlatformI
 import type { DownloadJob, DownloadRequest, ListResult, ParseRequest } from '../shared/types'
 import { cctvEngine } from './engines/cctvEngine'
 import { kuaishouEngine } from './engines/kuaishouEngine'
+import { loadSavedJobs, saveJobsDebounced, saveJobsImmediate } from './jobsStore'
 import { collectJobRelatedFiles, findDownloadedFile } from './utils/outputPath'
 import { extractFirstUrl } from './parsers/urlExtract'
 import { shortVideoEngine } from './engines/shortVideoEngine'
@@ -36,6 +37,8 @@ function unsupportedError(): Error {
 
 class DownloadManager {
     private readonly listeners = new Set<JobListener>()
+    private readonly lastSignatures = new Map<string, string>()
+    private initialized = false
     private parseSeq = 0
 
     constructor() {
@@ -46,13 +49,83 @@ class DownloadManager {
         shortVideoEngine.onJob(notify)
     }
 
+    /** 启动时从本地持久化存储恢复已完成、已暂停及历史下载记录 */
+    initialize(): void {
+        if (this.initialized) {
+            return
+        }
+        this.initialized = true
+        const saved = loadSavedJobs()
+        if (saved.length === 0) {
+            return
+        }
+
+        const cctvJobs: DownloadJob[] = []
+        const kuaishouJobs: DownloadJob[] = []
+        const shortJobs: DownloadJob[] = []
+        const ytDlpJobs: DownloadJob[] = []
+
+        for (const job of saved) {
+            const platform = resolvePlatform({
+                url: job.url,
+                platform: job.platform,
+                guid: job.guid,
+            })
+            const engine = getPlatformInfo(platform).engine
+            if (engine === 'cctv-dl') {
+                cctvJobs.push(job)
+            } else if (engine === 'kuaishou') {
+                kuaishouJobs.push(job)
+            } else if (engine === 'short-video') {
+                shortJobs.push(job)
+            } else {
+                ytDlpJobs.push(job)
+            }
+        }
+
+        cctvEngine.restoreJobs(cctvJobs)
+        kuaishouEngine.restoreJobs(kuaishouJobs)
+        shortVideoEngine.restoreJobs(shortJobs)
+        ytDlpEngine.restoreJobs(ytDlpJobs)
+
+        const all = this.getJobs()
+        this.syncSignatures(all)
+        saveJobsImmediate(all)
+    }
+
     onJobs(listener: JobListener): () => void {
         this.listeners.add(listener)
         return () => this.listeners.delete(listener)
     }
 
+    private jobSignature(job: DownloadJob): string {
+        return `${job.state}|${job.outputPath ?? ''}|${job.title}`
+    }
+
+    private syncSignatures(jobs: DownloadJob[]): boolean {
+        let structuralChange = jobs.length !== this.lastSignatures.size
+        const next = new Map<string, string>()
+        for (const job of jobs) {
+            const sig = this.jobSignature(job)
+            if (this.lastSignatures.get(job.id) !== sig) {
+                structuralChange = true
+            }
+            next.set(job.id, sig)
+        }
+        this.lastSignatures.clear()
+        for (const [k, v] of next) {
+            this.lastSignatures.set(k, v)
+        }
+        return structuralChange
+    }
+
     private emit(): void {
         const jobs = this.getJobs()
+        if (this.syncSignatures(jobs)) {
+            saveJobsImmediate(jobs)
+        } else {
+            saveJobsDebounced(jobs)
+        }
         for (const listener of this.listeners) {
             listener(jobs)
         }
@@ -72,6 +145,17 @@ class DownloadManager {
         ytDlpEngine.cancelActive()
         kuaishouEngine.cancelActive()
         shortVideoEngine.cancelActive()
+        saveJobsImmediate(this.getJobs())
+    }
+
+    /** 应用退出时将正在运行的任务安全转为暂停（保留分片以便下次继续）并落盘全部记录 */
+    shutdown(): void {
+        this.cancelParse()
+        cctvEngine.pauseForShutdown()
+        ytDlpEngine.pauseForShutdown()
+        kuaishouEngine.pauseForShutdown()
+        shortVideoEngine.pauseForShutdown()
+        saveJobsImmediate(this.getJobs())
     }
 
     cancelParse(): void {

@@ -1,0 +1,19 @@
+{
+    "files.watcherExclude": {
+        "**/release/**": true,
+        "**/release-new/**": true,
+        "**/release-build-*/**": true,
+        "**/out/**": true,
+        "**/node_modules/**": true
+    },
+    "search.exclude": {
+        "**/release": true,
+        "**/release-new": true,
+        "**/release-build-*": true,
+        "**/out": true
+    },
+    "files.exclude": {
+        "**/release/win-unpacked": true,
+        "**/release-new/win-unpacked": true
+    }
+}

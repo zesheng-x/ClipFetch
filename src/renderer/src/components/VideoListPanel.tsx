@@ -1,7 +1,21 @@
 import { useMemo, useRef, useState } from 'react'
+import {
+    Badge,
+    Button,
+    Checkbox,
+    Input,
+    Tooltip,
+    tokens,
+} from '@fluentui/react-components'
+import {
+    ArrowDownloadRegular,
+    DeleteRegular,
+    DismissRegular,
+    SearchRegular,
+    VideoClipMultipleRegular,
+} from '@fluentui/react-icons'
 import type { VideoItem } from '../../../shared/types'
 import { formatDuration } from '../utils/format'
-import { CloseIcon, DownloadIcon, FilmIcon, SearchIcon, TrashIcon } from './Icons'
 
 interface VideoListPanelProps {
     videos: VideoItem[]
@@ -37,8 +51,14 @@ export function VideoListPanel({
         return videos.filter((item) => item.title.toLowerCase().includes(q))
     }, [videos, keyword])
 
+    const selectedFilteredCount = useMemo(
+        () => filteredVideos.filter((item) => selectedGuids.has(item.guid)).length,
+        [filteredVideos, selectedGuids],
+    )
+
     const allFilteredSelected =
-        filteredVideos.length > 0 && filteredVideos.every((item) => selectedGuids.has(item.guid))
+        filteredVideos.length > 0 && selectedFilteredCount === filteredVideos.length
+    const someFilteredSelected = selectedFilteredCount > 0 && !allFilteredSelected
 
     function handleToggleAllFiltered(): void {
         if (filteredVideos.length === 0) {
@@ -86,127 +106,170 @@ export function VideoListPanel({
     }
 
     return (
-        <section className="win-card flex min-h-0 min-w-0 flex-col overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-3">
-                <div className="flex min-h-[28px] items-center gap-2">
-                    <h2 className="inline-flex items-center text-[14px] font-semibold leading-none text-[var(--ink)]">
-                        解析列表
-                    </h2>
-                    <span className="inline-flex h-5 items-center rounded-full bg-slate-100 px-2 text-xs font-medium leading-none tabular-nums text-[var(--ink-secondary)]">
-                        {videos.length}
+        <section
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[8px]"
+            style={{
+                backgroundColor: tokens.colorNeutralBackground1,
+                border: `1px solid ${tokens.colorNeutralStroke2}`,
+                boxShadow: tokens.shadow2,
+            }}
+        >
+            {/* 头部工具栏 */}
+            <div
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+                style={{ borderBottom: `1px solid ${tokens.colorNeutralStrokeSubtle}` }}
+            >
+                <div className="flex min-h-[32px] flex-wrap items-center gap-2.5">
+                    <span
+                        className="text-[14px] font-semibold"
+                        style={{ color: tokens.colorNeutralForeground1 }}
+                    >
+                        解析剧集列表
                     </span>
-                    {videos.length > 4 ? (
-                        <div className="relative ml-1">
-                            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--subtle)]" />
-                            <input
-                                value={keyword}
-                                onChange={(event) => setKeyword(event.target.value)}
-                                placeholder="筛选标题…"
-                                className="win-input h-7.5 w-38 pr-6 pl-7.5 text-xs"
-                            />
-                            {keyword ? (
-                                <button
-                                    type="button"
-                                    onClick={() => setKeyword('')}
-                                    className="win-btn-subtle absolute top-1/2 right-1 flex h-5.5 w-5.5 -translate-y-1/2 items-center justify-center"
-                                >
-                                    <CloseIcon className="h-3 w-3" />
-                                </button>
-                            ) : null}
-                        </div>
+                    <Badge appearance="tint" color="brand" size="small" shape="circular">
+                        {videos.length}
+                    </Badge>
+
+                    {videos.length > 0 ? (
+                        <Input
+                            size="small"
+                            placeholder="搜索剧集标题…"
+                            value={keyword}
+                            onChange={(_e, data) => setKeyword(data.value)}
+                            className="!w-44"
+                            contentBefore={
+                                <SearchRegular
+                                    fontSize={14}
+                                    style={{ color: tokens.colorNeutralForeground3 }}
+                                />
+                            }
+                            contentAfter={
+                                keyword ? (
+                                    <Button
+                                        size="small"
+                                        appearance="subtle"
+                                        icon={<DismissRegular fontSize={12} />}
+                                        onClick={() => setKeyword('')}
+                                        className="!h-5 !w-5 !min-w-0"
+                                    />
+                                ) : undefined
+                            }
+                        />
                     ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                        type="button"
-                        onClick={handleToggleAllFiltered}
-                        disabled={filteredVideos.length === 0}
-                        className="win-btn h-7.5 px-2.5 text-xs"
-                    >
-                        {allFilteredSelected ? '取消全选' : '全选'}
-                    </button>
-                    {selectedGuids.size > 0 ? (
-                        <button
-                            type="button"
-                            onClick={onRemoveSelected}
-                            className="win-btn h-7.5 px-2.5 text-xs !text-[var(--danger)] hover:!bg-[var(--danger-bg)]"
-                        >
-                            <TrashIcon className="h-3.5 w-3.5" />
-                            <span>移除选中</span>
-                        </button>
-                    ) : null}
                     {videos.length > 0 ? (
-                        <button
-                            type="button"
-                            onClick={onClearList}
-                            className="win-btn h-7.5 px-2.5 text-xs"
+                        <Button
+                            size="small"
+                            appearance="secondary"
+                            disabled={filteredVideos.length === 0}
+                            onClick={handleToggleAllFiltered}
                         >
-                            清空
-                        </button>
+                            {allFilteredSelected ? '取消全选' : '全选'}
+                        </Button>
                     ) : null}
-                    <button
-                        type="button"
-                        onClick={onDownloadSelected}
+
+                    {selectedGuids.size > 0 ? (
+                        <Button
+                            size="small"
+                            appearance="subtle"
+                            icon={
+                                <DeleteRegular
+                                    style={{ color: tokens.colorPaletteRedForeground1 }}
+                                />
+                            }
+                            onClick={onRemoveSelected}
+                        >
+                            <span style={{ color: tokens.colorPaletteRedForeground1 }}>
+                                移除选中
+                            </span>
+                        </Button>
+                    ) : null}
+
+                    {videos.length > 0 ? (
+                        <Button size="small" appearance="subtle" onClick={onClearList}>
+                            清空列表
+                        </Button>
+                    ) : null}
+
+                    <Button
+                        size="small"
+                        appearance="primary"
                         disabled={submittingDownload || selectedGuids.size === 0}
-                        className="win-btn-primary h-7.5 px-3 text-xs"
+                        icon={<ArrowDownloadRegular />}
+                        onClick={onDownloadSelected}
                     >
-                        <DownloadIcon className="h-3.5 w-3.5" />
-                        <span>
-                            {submittingDownload
-                                ? '加入中…'
-                                : `下载选中 (${selectedGuids.size})`}
-                        </span>
-                    </button>
+                        {submittingDownload
+                            ? '加入队列中…'
+                            : `下载选中 (${selectedGuids.size})`}
+                    </Button>
                 </div>
             </div>
 
+            {/* 列表主体 */}
             <div className="min-h-0 flex-1 overflow-auto">
                 {videos.length === 0 ? (
-                    <div className="flex h-full min-h-[190px] flex-col items-center justify-center gap-2.5 px-4 text-center lg:min-h-0">
-                        <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-[var(--subtle)]">
-                            <FilmIcon className="h-5 w-5" />
+                    <div className="flex h-full min-h-[220px] flex-col items-center justify-center gap-3 px-4 text-center">
+                        <div
+                            className="flex h-14 w-14 items-center justify-center rounded-2xl"
+                            style={{
+                                backgroundColor: tokens.colorNeutralBackground3,
+                                color: tokens.colorBrandForeground1,
+                            }}
+                        >
+                            <VideoClipMultipleRegular fontSize={28} />
                         </div>
-                        <div className="text-[13.5px] font-medium text-[var(--ink)]">
-                            尚未解析节目列表
-                        </div>
-                        <div className="max-w-[260px] text-xs leading-relaxed text-[var(--muted)]">
-                            点击上方「解析列表」可获取剧集或合集分 P，支持按住 Shift 连续多选
+                        <div
+                            className="text-[14.5px] font-semibold"
+                            style={{ color: tokens.colorNeutralForeground2 }}
+                        >
+                            暂无剧集列表
                         </div>
                     </div>
                 ) : filteredVideos.length === 0 ? (
-                    <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2 text-xs text-[var(--muted)]">
-                        <span>未找到匹配「{keyword}」的剧集</span>
-                        <button
-                            type="button"
-                            onClick={() => setKeyword('')}
-                            className="win-btn-subtle h-7 px-2.5 text-xs !text-[var(--accent-text)]"
+                    <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2">
+                        <span
+                            className="text-[13px]"
+                            style={{ color: tokens.colorNeutralForeground3 }}
                         >
+                            未找到匹配「{keyword}」的剧集
+                        </span>
+                        <Button size="small" appearance="subtle" onClick={() => setKeyword('')}>
                             清除筛选
-                        </button>
+                        </Button>
                     </div>
                 ) : (
                     <table className="w-full table-fixed border-collapse text-left text-[13px]">
-                        <thead className="sticky top-0 z-10 border-b border-[var(--line)] bg-slate-50/95 text-xs text-[var(--muted)] backdrop-blur-xs">
+                        <thead
+                            className="sticky top-0 z-10 text-[12px]"
+                            style={{
+                                backgroundColor: tokens.colorNeutralBackground2,
+                                borderBottom: `1px solid ${tokens.colorNeutralStrokeSubtle}`,
+                                color: tokens.colorNeutralForeground3,
+                            }}
+                        >
                             <tr>
-                                <th className="w-10 px-4 py-2.5 font-medium">
-                                    <div className="flex items-center">
-                                        <input
-                                            type="checkbox"
-                                            checked={allFilteredSelected}
-                                            onChange={handleToggleAllFiltered}
-                                            aria-label="全选当前列表"
-                                            className="h-4 w-4 cursor-pointer rounded-[4px] accent-[var(--accent)]"
-                                        />
-                                    </div>
+                                <th className="w-11 px-3 py-2 font-medium">
+                                    <Checkbox
+                                        checked={
+                                            allFilteredSelected
+                                                ? true
+                                                : someFilteredSelected
+                                                  ? 'mixed'
+                                                  : false
+                                        }
+                                        onChange={handleToggleAllFiltered}
+                                        aria-label="全选当前列表"
+                                    />
                                 </th>
-                                <th className="px-2 py-2.5 font-medium">标题</th>
-                                <th className="w-16 px-2 py-2.5 font-medium">时长</th>
-                                <th className="w-24 px-2 py-2.5 font-medium">日期</th>
-                                <th className="w-18 px-3 py-2.5 text-right font-medium">操作</th>
+                                <th className="px-2 py-2 font-medium">剧集标题</th>
+                                <th className="w-20 px-2 py-2 font-medium">时长</th>
+                                <th className="w-26 px-2 py-2 font-medium">发布日期</th>
+                                <th className="w-20 px-3 py-2 text-right font-medium">操作</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-[var(--line)]/75">
+                        <tbody>
                             {filteredVideos.map((item, idx) => {
                                 const selected = selectedGuids.has(item.guid)
                                 return (
@@ -215,44 +278,62 @@ export function VideoListPanel({
                                         onClick={(event) =>
                                             handleRowSelect(idx, item.guid, event.shiftKey)
                                         }
-                                        className={`cursor-pointer transition-colors ${
-                                            selected
-                                                ? 'bg-[var(--accent-soft)]/80 hover:bg-[var(--accent-soft)]'
-                                                : 'hover:bg-slate-50/90'
-                                        }`}
+                                        className="cursor-pointer transition-colors"
+                                        style={{
+                                            backgroundColor: selected
+                                                ? tokens.colorSubtleBackgroundSelected
+                                                : 'transparent',
+                                            borderBottom: `1px solid ${tokens.colorNeutralStrokeSubtle}`,
+                                        }}
+                                        onMouseEnter={(e) => {
+                                            if (!selected) {
+                                                e.currentTarget.style.backgroundColor =
+                                                    tokens.colorSubtleBackgroundHover
+                                            }
+                                        }}
+                                        onMouseLeave={(e) => {
+                                            e.currentTarget.style.backgroundColor = selected
+                                                ? tokens.colorSubtleBackgroundSelected
+                                                : 'transparent'
+                                        }}
                                     >
                                         <td
-                                            className="px-4 py-2.5"
+                                            className="px-3 py-1.5"
                                             onClick={(event) => event.stopPropagation()}
                                         >
-                                            <div className="flex items-center">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={selected}
-                                                    onChange={(event) => {
-                                                        const shift =
-                                                            event.nativeEvent instanceof
-                                                                MouseEvent &&
-                                                            event.nativeEvent.shiftKey
-                                                        handleRowSelect(idx, item.guid, shift)
-                                                    }}
-                                                    className="h-4 w-4 cursor-pointer rounded-[4px] accent-[var(--accent)]"
-                                                />
-                                            </div>
+                                            <Checkbox
+                                                checked={selected}
+                                                onChange={(event) => {
+                                                    const shift =
+                                                        event.nativeEvent instanceof MouseEvent &&
+                                                        event.nativeEvent.shiftKey
+                                                    handleRowSelect(idx, item.guid, shift)
+                                                }}
+                                            />
                                         </td>
                                         <td
-                                            className="truncate px-2 py-2.5 text-[var(--ink)]"
+                                            className="truncate px-2 py-2.5"
+                                            style={{ color: tokens.colorNeutralForeground1 }}
                                             title={item.title}
                                         >
-                                            <span className="mr-1.5 text-xs tabular-nums text-[var(--subtle)]">
+                                            <span
+                                                className="mr-1.5 text-[12px] tabular-nums"
+                                                style={{ color: tokens.colorNeutralForeground3 }}
+                                            >
                                                 {item.index}.
                                             </span>
                                             {item.title}
                                         </td>
-                                        <td className="px-2 py-2.5 text-xs tabular-nums text-[var(--ink-secondary)]">
+                                        <td
+                                            className="px-2 py-2.5 text-[12px] tabular-nums"
+                                            style={{ color: tokens.colorNeutralForeground2 }}
+                                        >
                                             {formatDuration(item.length)}
                                         </td>
-                                        <td className="truncate px-2 py-2.5 text-xs tabular-nums text-[var(--muted)]">
+                                        <td
+                                            className="truncate px-2 py-2.5 text-[12px] tabular-nums"
+                                            style={{ color: tokens.colorNeutralForeground3 }}
+                                        >
                                             {item.time || '-'}
                                         </td>
                                         <td
@@ -260,23 +341,29 @@ export function VideoListPanel({
                                             onClick={(event) => event.stopPropagation()}
                                         >
                                             <div className="inline-flex items-center justify-end gap-0.5">
-                                                <button
-                                                    type="button"
-                                                    title="下载此项"
-                                                    disabled={submittingDownload}
-                                                    onClick={() => onDownloadSingle(item)}
-                                                    className="win-btn-subtle flex h-7 w-7 items-center justify-center !text-[var(--accent-text)]"
-                                                >
-                                                    <DownloadIcon className="h-3.5 w-3.5" />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    title="从列表移除"
-                                                    onClick={() => onRemoveItem(item)}
-                                                    className="win-btn-subtle flex h-7 w-7 items-center justify-center hover:!bg-[var(--danger-bg)] hover:!text-[var(--danger)]"
-                                                >
-                                                    <TrashIcon className="h-3.5 w-3.5" />
-                                                </button>
+                                                <Tooltip content="单独下载此集" relationship="label">
+                                                    <Button
+                                                        size="small"
+                                                        appearance="subtle"
+                                                        disabled={submittingDownload}
+                                                        icon={
+                                                            <ArrowDownloadRegular
+                                                                style={{
+                                                                    color: tokens.colorBrandForeground1,
+                                                                }}
+                                                            />
+                                                        }
+                                                        onClick={() => onDownloadSingle(item)}
+                                                    />
+                                                </Tooltip>
+                                                <Tooltip content="从列表中移除" relationship="label">
+                                                    <Button
+                                                        size="small"
+                                                        appearance="subtle"
+                                                        icon={<DeleteRegular />}
+                                                        onClick={() => onRemoveItem(item)}
+                                                    />
+                                                </Tooltip>
                                             </div>
                                         </td>
                                     </tr>

@@ -4,7 +4,16 @@
  * - yt-dlp.exe（B站 / 抖音 / TikTok 等）
  * - ffmpeg / ffprobe（音视频合并）
  */
-import { createWriteStream, existsSync, mkdirSync, rmSync, copyFileSync, readdirSync, statSync } from 'node:fs'
+import {
+    copyFileSync,
+    createWriteStream,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -68,13 +77,61 @@ function findFileRecursive(dir, fileName) {
     return null
 }
 
+function syncVcRuntimeDlls(binDir) {
+    // 上游压缩包漏带了 Qt6Core / Qt6Network 依赖的 MSVCP140_1.dll。
+    // 构建阶段从本机 System32 同步完整同版本的 VC++ 运行库，确保任意裸机免装 VC++ 即可直接运行。
+    const system32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+    const vcDllPairs = [
+        ['concrt140.dll', 'CONCRT140.dll'],
+        ['msvcp140.dll', 'MSVCP140.dll'],
+        ['msvcp140_1.dll', 'MSVCP140_1.dll'],
+        ['msvcp140_2.dll', 'MSVCP140_2.dll'],
+        ['msvcp140_atomic_wait.dll', 'MSVCP140_atomic_wait.dll'],
+        ['msvcp140_codecvt_ids.dll', 'MSVCP140_codecvt_ids.dll'],
+        ['vccorlib140.dll', 'VCCORLIB140.dll'],
+        ['vcruntime140.dll', 'VCRUNTIME140.dll'],
+        ['vcruntime140_1.dll', 'VCRUNTIME140_1.dll'],
+        ['vcruntime140_threads.dll', 'VCRUNTIME140_threads.dll'],
+    ]
+
+    if (process.platform === 'win32' && existsSync(join(system32, 'msvcp140_1.dll'))) {
+        for (const [srcName, dstName] of vcDllPairs) {
+            const srcPath = join(system32, srcName)
+            if (existsSync(srcPath)) {
+                copyFileSync(srcPath, join(binDir, dstName))
+            }
+        }
+    }
+
+    writeFileSync(join(binDir, 'qt.conf'), '[Paths]\r\nPlugins = .\r\n', 'utf8')
+
+    const requiredFiles = [
+        'cctv-dl.exe',
+        'MSVCP140.dll',
+        'MSVCP140_1.dll',
+        'VCRUNTIME140.dll',
+        'VCRUNTIME140_1.dll',
+        'Qt6Core.dll',
+        'Qt6Network.dll',
+        'qt.conf',
+        join('tls', 'qschannelbackend.dll'),
+        join('networkinformation', 'qnetworklistmanager.dll'),
+    ]
+    const missing = requiredFiles.filter((name) => !existsSync(join(binDir, name)))
+    if (missing.length > 0) {
+        throw new Error(`cctv-dl 运行库不完整，缺少：${missing.join(', ')}`)
+    }
+}
+
 async function ensureCctv() {
     const targetDir = join(vendorRoot, 'cctv-dl')
     const zipPath = join(vendorRoot, 'cctv-dl.zip')
-    const exePath = join(targetDir, 'bin', 'cctv-dl.exe')
+    const binDir = join(targetDir, 'bin')
+    const exePath = join(binDir, 'cctv-dl.exe')
 
     if (existsSync(exePath)) {
-        console.log(`已存在 cctv-dl：${exePath}`)
+        syncVcRuntimeDlls(binDir)
+        console.log(`已存在并校验补齐 cctv-dl 运行库：${exePath}`)
         return
     }
 
@@ -112,8 +169,8 @@ async function ensureCctv() {
     }
     rmSync(zipPath, { force: true })
 
-    // 移除随上游压缩包附带的冗余 VC++ 安装器（同目录已内置运行库 DLL）
-    const vcRedist = join(targetDir, 'bin', 'vc_redist.x64.exe')
+    // 移除随上游压缩包附带的冗余 VC++ 安装器（同目录已内置完整运行库 DLL，安装包免装系统依赖）
+    const vcRedist = join(binDir, 'vc_redist.x64.exe')
     if (existsSync(vcRedist)) {
         rmSync(vcRedist, { force: true })
     }
@@ -121,6 +178,8 @@ async function ensureCctv() {
     if (!existsSync(exePath)) {
         throw new Error(`解压后未找到 ${exePath}`)
     }
+
+    syncVcRuntimeDlls(binDir)
     console.log(`cctv-dl 就绪：${exePath}`)
 }
 
